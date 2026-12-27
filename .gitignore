@@ -1,0 +1,8 @@
+__pycache__/
+*.pyc
+build/
+dist/
+installer/
+.venv/
+# Lambanın Bluetooth adresi (kişisel)
+govee_ble.json
