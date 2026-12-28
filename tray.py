@@ -11,6 +11,8 @@ import threading
 import pystray
 from PIL import Image, ImageDraw
 
+from i18n import t
+
 ICON_FILE = "govee.ico"
 
 
@@ -60,10 +62,10 @@ class Tray:
         except Exception:
             pass
 
-        menu = [pystray.MenuItem("Göster", self._cb(self.show), default=True),
+        menu = [pystray.MenuItem(lambda _i: t("tray_show"), self._cb(self.show), default=True),
                 pystray.Menu.SEPARATOR]
         menu += [pystray.MenuItem(text, self._cb(fn)) for text, fn in items]
-        menu += [pystray.Menu.SEPARATOR, pystray.MenuItem("Çıkış", self._cb(self.quit))]
+        menu += [pystray.Menu.SEPARATOR, pystray.MenuItem(lambda _i: t("tray_quit"), self._cb(self.quit))]
         self.icon = pystray.Icon("govee", load_image(), title, pystray.Menu(*menu))
         threading.Thread(target=self.icon.run, daemon=True).start()
 
@@ -95,7 +97,7 @@ class Tray:
         if not self._notified:
             self._notified = True
             try:
-                self.icon.notify("Arka planda çalışıyor. Açmak için simgeye tıkla.", self.title)
+                self.icon.notify(t("tray_note"), self.title)
             except Exception:
                 pass
 

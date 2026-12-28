@@ -2,8 +2,11 @@
 import json
 import os
 
+from i18n import DEFAULT, LANGS
+
 # ad: (varsayılan, izin verilenler) — (en az, en çok) sayı aralığı, küme ise seçenekler
 SPEC = {
+    "language": (DEFAULT, set(LANGS)),
     "theme": ("system", {"system", "light", "dark"}),
     "monitor": (0, (0, 63)),
     "mode": ("ble", {"ble", "razer", "single"}),

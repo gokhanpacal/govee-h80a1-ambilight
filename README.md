@@ -9,12 +9,13 @@
 [![Release](https://img.shields.io/github/v/release/gokhanpacal/govee-h80a1-ambilight?style=for-the-badge&color=6670EB)](https://github.com/gokhanpacal/govee-h80a1-ambilight/releases/latest)
 [![Downloads](https://img.shields.io/github/downloads/gokhanpacal/govee-h80a1-ambilight/total?style=for-the-badge&color=22894D)](https://github.com/gokhanpacal/govee-h80a1-ambilight/releases)
 ![Windows](https://img.shields.io/badge/Windows-10%20%7C%2011-0078D4?style=for-the-badge)
+![Languages](https://img.shields.io/badge/Languages-11-E0457B?style=for-the-badge)
 ![Python](https://img.shields.io/badge/Python-3.8%2B-3776AB?style=for-the-badge&logo=python&logoColor=white)
 [![License: MIT](https://img.shields.io/badge/License-MIT-F2B705?style=for-the-badge)](LICENSE)
 
 ### [⬇️ Download GoveeSetup.exe](https://github.com/gokhanpacal/govee-h80a1-ambilight/releases/latest/download/GoveeSetup.exe)
 
-[Features](#-features) · [Quick start](#-quick-start) · [How it works](#-how-it-works) · [Troubleshooting](#-troubleshooting) · [Türkçe](#-türkçe)
+[Features](#-features) · [Quick start](#-quick-start) · [How it works](#-how-it-works) · [Languages](#-languages) · [Troubleshooting](#-troubleshooting)
 
 </div>
 
@@ -32,6 +33,7 @@
 | 🎚️ **Tunable** | Frame rate, smoothing, saturation, color emphasis and maximum brightness |
 | 💡 **Room light** | Brightness, white temperature and color presets when you are not syncing |
 | 🌗 **Light and dark themes** | Follows Windows, or pick one yourself |
+| 🌍 **11 languages** | English by default; switch any time, even while syncing |
 | 📥 **Lives in the tray** | Close the window and it keeps running; it can also start with Windows |
 
 <div align="center">
@@ -39,16 +41,13 @@
 <img src="docs/app-light.png" alt="App window in the light theme" width="49%">
 </div>
 
-> [!NOTE]
-> The app's interface is in Turkish.
-
 ## 🚀 Quick start
 
 1. In the **Govee Home** phone app, open your lamp's settings and turn on **LAN Control**.
 2. **Close Govee Home.** The lamp accepts only one Bluetooth connection at a time.
 3. Install and open [GoveeSetup.exe](https://github.com/gokhanpacal/govee-h80a1-ambilight/releases/latest/download/GoveeSetup.exe). Your lamp should show up by itself.
-4. Press **Hizala** (align). Segments 1, 2 and 3 light up red, green and blue; drag the ring in the app until it matches the lamp.
-5. Press **Senkronu başlat** (start sync) and play something colorful. 🍿
+4. Press **Align**. Segments 1, 2 and 3 light up red, green and blue; drag the ring in the app until it matches the lamp.
+5. Press **Start sync** and play something colorful. 🍿
 
 > [!IMPORTANT]
 > The installer is not code-signed, so Windows SmartScreen may warn you. If you would rather not run it, use the source below.
@@ -70,7 +69,7 @@ To build the installer, add `pyinstaller` and [Inno Setup 6](https://jrsoftware.
 |---|---|---|---|
 | **Bluetooth** | BLE + LAN | 13 ring segments + center | H80A1 |
 | **Wi-Fi** | LAN | 2 to 30 zones | Lamps with DreamView support |
-| **Tek renk** (single) | LAN | One dominant color | Lamps with LAN Control |
+| **Single color** | LAN | One dominant color | Lamps with LAN Control |
 
 Developed and tested on the **H80A1**. Other models may work in the Wi-Fi modes but have not been tested.
 
@@ -105,10 +104,10 @@ flowchart LR
 `govee_ble.py` also works on its own:
 
 ```powershell
-python govee_ble.py tara            # find lamps nearby
-python govee_ble.py renk 255 0 0    # whole lamp in one color
-python govee_ble.py parlaklik 60    # brightness in percent
-python govee_ble.py bolge           # paint a rainbow on the ring
+python govee_ble.py scan               # find lamps nearby
+python govee_ble.py color 255 0 0      # whole lamp in one color
+python govee_ble.py brightness 60      # brightness in percent
+python govee_ble.py rainbow            # paint a rainbow on the ring
 ```
 
 </details>
@@ -123,6 +122,7 @@ python govee_ble.py bolge           # paint a rainbow on the ring
 | `govee_ble.py` | Bluetooth client and command line |
 | `govee_crypto.py` | Frame encryption in pure Python |
 | `ui.py` | Themes and custom Tk widgets |
+| `i18n.py` | Translations |
 | `settings.py` | Saved settings (`%APPDATA%\GoveeAmbient\settings.json`) |
 | `tray.py` | System tray icon |
 | `ble_testi.py` | Interactive test for the lamp's Bluetooth segments |
@@ -130,25 +130,23 @@ python govee_ble.py bolge           # paint a rainbow on the ring
 
 </details>
 
+## 🌍 Languages
+
+English · Türkçe · Deutsch · Español · Français · Italiano · Português · Русский · 简体中文 · 日本語 · 한국어
+
+The app starts in English. Pick another language from the list at the top of the window; your choice is saved.
+
+Spotted a clumsy translation, or missing your language? Everything lives in [`i18n.py`](i18n.py), and corrections are welcome.
+
 ## 🔧 Troubleshooting
 
 | Problem | Try this |
 |---|---|
-| Lamp is not found | Check that LAN Control is on and that the PC and lamp share a network, then press **Tara** (scan) |
+| Lamp is not found | Check that LAN Control is on and that the PC and lamp share a network, then press **Scan** |
 | Bluetooth does not connect | Close Govee Home on your phone completely |
-| Colors are on the wrong side | Press **Hizala** and rotate the ring; if the order runs backwards, turn on the mirror switch |
-| Colors flicker | Raise **Yumuşatma** (smoothing) |
-| Colors lag behind | Lower **Yumuşatma** or raise **Güncelleme** (frame rate) |
-
-## 🇹🇷 Türkçe
-
-Ekrandaki renkleri Govee H80A1 lambana canlı yansıtan Windows uygulaması. Halkadaki 13 bölüm ekranı soldan sağa takip eder, ortadaki göbek genel renkte yanar.
-
-1. **Govee Home** uygulamasında lambanın ayarlarından **LAN Control**'ü aç.
-2. Telefondaki Govee Home'u kapat; lamba aynı anda tek Bluetooth bağlantısı kabul eder.
-3. [GoveeSetup.exe](https://github.com/gokhanpacal/govee-h80a1-ambilight/releases/latest/download/GoveeSetup.exe) dosyasını indirip kur. İmzalı olmadığı için Windows uyarı gösterebilir.
-4. **Hizala** ile halkayı lambadaki renklere göre çevir.
-5. **Senkronu başlat**'a bas. 🎉
+| Colors are on the wrong side | Press **Align** and rotate the ring; if the order runs backwards, turn on the mirror switch |
+| Colors flicker | Raise **Smoothing** |
+| Colors lag behind | Lower **Smoothing** or raise **Update rate** |
 
 ## 🙏 Credits
 

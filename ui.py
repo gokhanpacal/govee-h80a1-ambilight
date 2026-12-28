@@ -12,6 +12,8 @@ from tkinter import ttk
 
 from PIL import Image, ImageDraw, ImageFilter, ImageTk
 
+from i18n import t
+
 LIGHT = {"bg": "#F3F4F7", "card": "#FFFFFF", "border": "#DFE2E8", "text": "#1B1E25",
          "muted": "#626976", "field": "#EBEDF2", "hover": "#DFE2EA", "accent": "#4F5BD5",
          "accent_hover": "#424DBD", "on_accent": "#FFFFFF", "ok": "#1F8A4C", "ok_hover": "#1A7541",
@@ -69,6 +71,10 @@ class Theme:
     def on_change(self, fn):
         self._subs.append(fn)
         fn()
+
+    def forget(self):
+        """Arayüz yeniden kurulmadan önce: silinen bileşenler artık boyanmasın."""
+        self._subs.clear()
 
     def set(self, pref):
         self.pref = pref
@@ -200,11 +206,14 @@ class Button(Control):
     KINDS = {"primary": ("accent", "accent_hover", "on_accent"), "ok": ("ok", "ok_hover", "on_accent"),
              "plain": ("field", "hover", "text")}
 
-    def __init__(self, parent, th, text, command, kind="plain", width=None, role="card", bold=False):
+    def __init__(self, parent, th, text, command, kind="plain", width=None, role="card", bold=False,
+                 fit=()):
+        """width: en az genişlik; fit: düğmede sonradan gösterilecek öbür metinler (onlara da yer açılır)."""
         self.text, self.command, self.kind = text, command, kind
         self.font = tk.font.Font(root=parent, family=FONT, size=10,
                                  weight="bold" if bold or kind != "plain" else "normal")
-        w = th.px(width) if width else self.font.measure(text) + th.px(28)
+        need = max(self.font.measure(s) for s in (text, *fit))
+        w = max(th.px(width), need + th.px(16)) if width else need + th.px(28)
         super().__init__(parent, th, w, th.px(34), role)
         self.bind("<ButtonRelease-1>", self._release)
         self.bind("<Button-1>", lambda _e: self.focus_set())
@@ -481,11 +490,11 @@ class LampView(tk.Canvas):
             self.create_text(mid + rt * math.cos(a), mid + rt * math.sin(a), text=str(i + 1),
                              font=(FONT, size, "bold"), fill=self._ink(col))
         if self.has_center:
-            self.create_text(mid, mid, text=f"{self.n + 1}\ngöbek", justify="center",
+            self.create_text(mid, mid, text=f"{self.n + 1}\n{t('center')}", justify="center",
                              font=(FONT, 9, "bold"), fill=self._ink(hub))
         e = self.th.px(14)
-        for x, y, t, ang in ((e, mid, "SOL", 90), (self.dim - e, mid, "SAĞ", 270), (mid, e, "ÜST", 0)):
-            self.create_text(x, y, text=t, angle=ang, font=(FONT, 8, "bold"), fill=th["muted"])
+        for x, y, side, ang in ((e, mid, "left", 90), (self.dim - e, mid, "right", 270), (mid, e, "top", 0)):
+            self.create_text(x, y, text=t(side), angle=ang, font=(FONT, 8, "bold"), fill=th["muted"])
 
     @staticmethod
     def _ink(col):

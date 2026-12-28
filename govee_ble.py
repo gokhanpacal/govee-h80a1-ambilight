@@ -5,19 +5,20 @@ Kurulum:  pip install "bleak<0.23" mss numpy
 Önce:     telefondaki Govee Home uygulamasını kapat (lamba aynı anda tek BLE bağlantısı kabul eder).
 
 Komut satırından:
-  python govee_ble.py tara                 yakındaki Govee lambalarını listeler
-  python govee_ble.py ac                   lambayı açar
-  python govee_ble.py kapat
-  python govee_ble.py renk 255 0 0         tüm lamba tek renk
-  python govee_ble.py parlaklik 60         yüzde
-  python govee_ble.py bolge                halkayı gökkuşağına boyar (bölüm testi)
-  python govee_ble.py ekran                ekran senkronu, tek renk   (Ctrl+C ile durur)
-  python govee_ble.py ekran --bolge 10     ekran senkronu, bölgesel
+  python govee_ble.py scan                 yakındaki Govee lambalarını listeler
+  python govee_ble.py on                   lambayı açar
+  python govee_ble.py off
+  python govee_ble.py color 255 0 0        tüm lamba tek renk
+  python govee_ble.py brightness 60        yüzde
+  python govee_ble.py rainbow              halkayı gökkuşağına boyar (bölüm testi)
+  python govee_ble.py screen               ekran senkronu, tek renk   (Ctrl+C ile durur)
+  python govee_ble.py screen --zones 10    ekran senkronu, bölgesel
+(Eski Türkçe komut ve seçenek adları da çalışır: tara, ac, kapat, renk…)
 
 Seçenekler:
-  --adres AA:BB:CC:DD:EE:FF   taramayı atla, doğrudan bu adrese bağlan
-  --bicim 15 | 0b             bölüm komutu biçimi (ble_testi.py sonucuna göre; varsayılan 15)
-  --segment 14                lambadaki bölüm sayısı (H80A1: 14)
+  --address AA:BB:CC:DD:EE:FF   taramayı atla, doğrudan bu adrese bağlan
+  --format 15 | 0b            bölüm komutu biçimi (ble_testi.py sonucuna göre; varsayılan 15)
+  --segments 14               lambadaki bölüm sayısı (H80A1: 14)
 
 Programdan kullanım (govee_ambient.py'ye bağlamak için):
   ble = GoveeBLE(on_status=print)
@@ -39,6 +40,7 @@ import time
 from bleak import BleakClient, BleakScanner
 
 from govee_crypto import PSK, FrameCipher
+from i18n import t
 
 WRITE_UUID = "00010203-0405-0607-0809-0a0b0c0d2b11"
 NOTIFY_UUID = "00010203-0405-0607-0809-0a0b0c0d2b10"
@@ -210,7 +212,7 @@ class GoveeBLE:
         asyncio.run(self._main())
 
     async def _find(self):
-        self._status("Lamba Bluetooth'ta aranıyor…")
+        self._status(t("ble_search"))
         dev = await BleakScanner.find_device_by_filter(
             lambda d, adv: is_govee(adv.local_name or d.name, self.hint), timeout=12)
         return dev
@@ -225,9 +227,9 @@ class GoveeBLE:
                 if not target:
                     target = await self._find()
                     if target is None:
-                        self._status("Lamba bulunamadı (Govee Home uygulaması kapalı mı?)")
+                        self._status(t("ble_not_found"))
                         raise _Retry()
-                self._status("Bağlanılıyor…")
+                self._status(t("ble_connecting"))
                 async with BleakClient(target, timeout=20,
                                        disconnected_callback=lambda _c: self._kick()) as client:
                     addr = getattr(target, "address", target)
@@ -238,17 +240,17 @@ class GoveeBLE:
                     self.connected = True
                     self._connected_evt.set()
                     backoff = 1.0
-                    self._status(f"Bluetooth bağlı: {addr}")
+                    self._status(t("ble_connected", addr=addr))
                     await self._serve(client)
             except _Retry:
                 pass
             except Exception as e:                # bağlantı koptu / bulunamadı / zaman aşımı
-                self._status(f"Bluetooth hatası: {e or type(e).__name__}")
+                self._status(t("ble_error", e=str(e) or type(e).__name__))
                 if not self.fixed_address and self.address:
                     self.address = None           # önbellekteki adres tutmadı → sonra tara
             finally:
                 if self.connected:
-                    self._status("Bluetooth bağlantısı koptu")
+                    self._status(t("ble_lost"))
                 self.connected = False
                 self._connected_evt.clear()
             if self._running:
@@ -284,10 +286,10 @@ class GoveeBLE:
         if r:
             key = r[2:18]
             if not await ask(psk, frame(0xE7, 0x02, *os.urandom(17)), 3):
-                raise RuntimeError("Şifreli oturum onaylanmadı")
+                raise RuntimeError(t("ble_session"))
             self._cipher = FrameCipher(key)
         elif not await ask(None, pkt_keepalive(), 2):
-            raise RuntimeError("Lamba yanıt vermiyor (desteklenmeyen şifreleme olabilir)")
+            raise RuntimeError(t("ble_no_answer"))
 
     async def _serve(self, client):
         with self._lock:                          # yeniden bağlandık: son durumu tekrar yolla
@@ -352,16 +354,16 @@ def _rainbow(n):
 
 
 async def _scan(show_all):
-    print("Taranıyor (12 sn)…")
+    print("Scanning (12 s)…")
     found = await BleakScanner.discover(timeout=12, return_adv=True)
     hits = 0
     for addr, (d, adv) in sorted(found.items(), key=lambda kv: -kv[1][1].rssi):
         name = adv.local_name or d.name
         if show_all or is_govee(name, hint=""):
             hits += 1
-            print(f"  {addr}  {name or '-':24}  sinyal {adv.rssi} dBm")
+            print(f"  {addr}  {name or '-':24}  signal {adv.rssi} dBm")
     if not hits:
-        print("Govee lambası görünmedi. Telefondaki Govee Home uygulamasını kapatıp tekrar dene.")
+        print("No Govee lamp found. Close the Govee Home app on your phone and try again.")
 
 
 def _screen_sync(ble, zones, fps):
@@ -369,7 +371,7 @@ def _screen_sync(ble, zones, fps):
     import numpy as np
     from govee_ambient import SAMPLE_WIDTH, analyze, analyze_zones
 
-    print("Ekran senkronu başladı — durdurmak için Ctrl+C")
+    print("Screen sync started. Press Ctrl+C to stop.")
     sm = None
     with mss.mss() as sct:
         mon = sct.monitors[1]
@@ -395,58 +397,64 @@ def _screen_sync(ble, zones, fps):
                 time.sleep(dt)
 
 
+# eski Türkçe komut adları
+ALIASES = {"tara": "scan", "ac": "on", "kapat": "off", "renk": "color", "parlaklik": "brightness",
+           "bolge": "rainbow", "ekran": "screen"}
+
+
 def main():
-    p = argparse.ArgumentParser(description="Govee lambası Bluetooth kontrolü")
-    p.add_argument("komut", choices=["tara", "ac", "kapat", "renk", "parlaklik", "bolge", "ekran"])
-    p.add_argument("degerler", nargs="*", type=int)
-    p.add_argument("--adres")
-    p.add_argument("--bicim", choices=["15", "0b"], default="15")
-    p.add_argument("--segment", type=int, default=14)
-    p.add_argument("--bolge", type=int, default=0, help="ekran: bölge sayısı (0 = tek renk)")
+    p = argparse.ArgumentParser(description="Control a Govee lamp over Bluetooth")
+    p.add_argument("command", type=lambda c: ALIASES.get(c, c),
+                   choices=["scan", "on", "off", "color", "brightness", "rainbow", "screen"])
+    p.add_argument("values", nargs="*", type=int)
+    p.add_argument("--address", "--adres")
+    p.add_argument("--format", "--bicim", choices=["15", "0b"], default="15")
+    p.add_argument("--segments", "--segment", type=int, default=14)
+    p.add_argument("--zones", "--bolge", type=int, default=0, help="screen: number of zones (0 = single color)")
     p.add_argument("--fps", type=float, default=10)
-    p.add_argument("--hepsi", action="store_true", help="tara: Govee olmayan cihazları da göster")
+    p.add_argument("--all", "--hepsi", action="store_true", help="scan: also show devices not made by Govee")
     a = p.parse_args()
 
-    if a.komut == "tara":
-        asyncio.run(_scan(a.hepsi))
+    if a.command == "scan":
+        asyncio.run(_scan(a.all))
         return
-    if a.komut == "renk" and len(a.degerler) != 3:
-        p.error("renk için 3 sayı ver: renk 255 0 0")
-    if a.komut == "parlaklik" and len(a.degerler) != 1:
-        p.error("parlaklik için 1 sayı ver: parlaklik 60")
+    if a.command == "color" and len(a.values) != 3:
+        p.error("color needs 3 numbers: color 255 0 0")
+    if a.command == "brightness" and len(a.values) != 1:
+        p.error("brightness needs 1 number: brightness 60")
 
-    ble = GoveeBLE(address=a.adres, seg_format=a.bicim, seg_count=a.segment,
+    ble = GoveeBLE(address=a.address, seg_format=a.format, seg_count=a.segments,
                    on_status=lambda m: print("·", m))
     ble.start()
     if not ble.wait_connected(60):
-        print("Bağlanılamadı.")
+        print("Could not connect.")
         ble.stop()
         sys.exit(1)
 
     try:
-        if a.komut == "ekran":
+        if a.command == "screen":
             ble.turn(True)
-            _screen_sync(ble, a.bolge, a.fps)
+            _screen_sync(ble, a.zones, a.fps)
         else:
-            if a.komut == "ac":
+            if a.command == "on":
                 ble.turn(True)
-            elif a.komut == "kapat":
+            elif a.command == "off":
                 ble.turn(False)
-            elif a.komut == "renk":
+            elif a.command == "color":
                 ble.turn(True)
-                ble.color(a.degerler)
-            elif a.komut == "parlaklik":
-                ble.brightness(a.degerler[0])
-            elif a.komut == "bolge":
+                ble.color(a.values)
+            elif a.command == "brightness":
+                ble.brightness(a.values[0])
+            elif a.command == "rainbow":
                 ble.turn(True)
-                ble.segments(_rainbow(a.segment))
+                ble.segments(_rainbow(a.segments))
             deadline = time.time() + 5            # paketler gidene kadar bekle
             while ble.pending() and time.time() < deadline:
                 time.sleep(0.05)
             time.sleep(0.8)
-            print("Gönderildi.")
+            print("Sent.")
     except KeyboardInterrupt:
-        print("\nDurduruldu.")
+        print("\nStopped.")
     finally:
         ble.stop()
 
