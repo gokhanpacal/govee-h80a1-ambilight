@@ -1,0 +1,40 @@
+# Kurulum dosyasını derler. Elle başlatılır: Actions > Build installer > Run workflow
+name: Build installer
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-2022
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install Python packages
+        run: python -m pip install mss==10.2.0 numpy==2.0.0 pystray==0.19.5 pillow==12.2.0 bleak==0.22.3 pyinstaller==6.17.0
+      - name: Install Inno Setup if missing
+        shell: powershell
+        run: |
+          if (-not (Test-Path "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe")) {
+            choco install innosetup -y --no-progress
+          }
+      - name: Build
+        shell: powershell
+        env:
+          PYTHONUTF8: "1"
+        run: .\build.ps1
+      - name: Show checksum
+        shell: powershell
+        run: Get-FileHash installer\GoveeSetup.exe | Format-List
+      - uses: actions/upload-artifact@v4
+        with:
+          name: GoveeSetup
+          path: installer/GoveeSetup.exe
+          if-no-files-found: error
+          retention-days: 30
