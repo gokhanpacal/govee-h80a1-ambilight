@@ -10,6 +10,7 @@
 [![Downloads](https://img.shields.io/github/downloads/gokhanpacal/govee-h80a1-ambilight/total?style=for-the-badge&color=22894D)](https://github.com/gokhanpacal/govee-h80a1-ambilight/releases)
 ![Windows](https://img.shields.io/badge/Windows-10%20%7C%2011-0078D4?style=for-the-badge)
 ![Python](https://img.shields.io/badge/Python-3.8%2B-3776AB?style=for-the-badge&logo=python&logoColor=white)
+[![License: MIT](https://img.shields.io/badge/License-MIT-F2B705?style=for-the-badge)](LICENSE)
 
 ### [⬇️ Download GoveeSetup.exe](https://github.com/gokhanpacal/govee-h80a1-ambilight/releases/latest/download/GoveeSetup.exe)
 
@@ -152,5 +153,9 @@ Ekrandaki renkleri Govee H80A1 lambana canlı yansıtan Windows uygulaması. Hal
 ## 🙏 Credits
 
 The Bluetooth encryption is based on protocol work from **govee-ble-local** by Brady Woods and [**govee-homeassistant**](https://github.com/lasswellt/govee-homeassistant).
+
+## 📄 License
+
+[MIT](LICENSE) © 2026 Gökhan PAÇAL
 
 <sub>An unofficial hobby project, not affiliated with or endorsed by Govee.</sub>
