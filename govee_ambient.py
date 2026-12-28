@@ -20,6 +20,8 @@ from tkinter import colorchooser, ttk
 import mss
 import numpy as np
 
+import settings
+import ui
 from tray import Tray
 
 MCAST_ADDR = ("239.255.255.250", 4001)
@@ -32,6 +34,7 @@ BLACK_OFF = 0.06            # ekran parlaklığı bunun altındaysa "siyah" say�
 BLACK_ON = 0.10             # tekrar açmak için eşik (histerezis → yanıp sönmesin)
 BLACK_HOLD = 0.7            # bu kadar saniye siyah kalınca lamba kapanır
 RING = 13                   # H80A1 halkasındaki bölüm sayısı (Bluetooth modu)
+TEST_SECS = {"align": 180, "side": 15}   # test ışıkları en fazla bu kadar açık kalır
 KEEPALIVE = 1.0             # bölgesel modda değişmese de bu sıklıkla kare gönder
 PRESETS = ["#FFFFFF", "#FF0000", "#FF8000", "#FFD000", "#00FF00",
            "#00FFFF", "#0040FF", "#8000FF", "#FF00A0"]
@@ -130,16 +133,29 @@ def analyze_zones(frame, n, sat_boost, follow, focus=0.3):
     return np.array(out)
 
 
-def ring_order(colors, reverse, start):
-    """Soldan sağa renkleri halkaya dizer: isteğe göre ters çevir, start bölüm kaydır."""
-    colors = list(colors)[::-1] if reverse else list(colors)
-    k = start % len(colors)
-    return colors[-k:] + colors[:-k] if k else colors
+def orient(colors, angle, reverse):
+    """Soldan sağa n rengi lambanın bölümlerine dağıtır; dönüş bölüm sırasıyladır.
+
+    angle: lambanın saat yönünde kaç derece dönük takıldığı (ara açılarda komşu renkler karışır).
+    reverse: bölümler saat yönünün tersine diziliyse True.
+    """
+    c = np.asarray(colors, dtype=float)
+    n = len(c)
+    i = np.arange(n)
+    pos = (i[::-1] if reverse else i) + angle * n / 360.0
+    lo = np.floor(pos).astype(int)
+    f = (pos - lo)[:, None]
+    return np.rint(c[lo % n] * (1 - f) + c[(lo + 1) % n] * f).astype(int).tolist()
+
+
+def hexes(colors):
+    return ["#%02X%02X%02X" % tuple(c) for c in colors]
 
 
 # ---------------------------------------------------------------- GUI
 class App(tk.Tk):
     def __init__(self):
+        ui.enable_dpi()
         super().__init__()
         self.title("Govee Işık & Ekran Senkronu")
         self.resizable(False, False)
@@ -155,15 +171,17 @@ class App(tk.Tk):
         self.cfg = {}
         self.power = None          # None = bilinmiyor, True/False
         self._debounce = {}
-        self._updating = True      # cihaz durumu yazılırken slider'lar komut göndermesin
-        self.after(500, self._clear_updating)  # açılıştaki slider.set() komut göndermesin
+        self._test = None          # süren test: None | "align" | "side"
+        self._test_stop = threading.Event()
+        self.saved = settings.load()
+        self.th = ui.Theme(self, self.saved["theme"])
         self.lan = GoveeLAN(lambda m, a: self.q.put(("net", m, a)))
 
         with mss.mss() as s:
             self.monitors = s.monitors[1:]
 
         self._build()
-        self._sync_cfg()
+        self._apply_cfg()
         self.after(50, self._poll)
         self.after(200, self.do_scan)
         self.after(AUTO_SCAN_MS, self._auto_scan)
@@ -174,151 +192,230 @@ class App(tk.Tk):
                          on_quit=self._on_close, start_hidden="--tray" in sys.argv)
 
     def _build(self):
-        pad = {"padx": 8, "pady": 4}
+        th, px = self.th, self.th.px
+        self._make_vars()
 
-        dev = ttk.LabelFrame(self, text="Cihaz")
-        dev.grid(row=0, column=0, sticky="ew", **pad)
-        self.dev_combo = ttk.Combobox(dev, state="readonly", width=32)
-        self.dev_combo.grid(row=0, column=0, columnspan=2, **pad)
-        self.dev_combo.bind("<<ComboboxSelected>>", self._on_dev_select)
-        ttk.Button(dev, text="Tara", command=self.do_scan).grid(row=0, column=2, **pad)
-        ttk.Label(dev, text="IP:").grid(row=1, column=0, sticky="e", **pad)
-        self.ip_var = tk.StringVar()
-        ttk.Entry(dev, textvariable=self.ip_var, width=18).grid(row=1, column=1, sticky="w", **pad)
-        ttk.Button(dev, text="Durum", command=self.do_status).grid(row=1, column=2, **pad)
+        head = ui.frame(self, th, "bg")
+        head.grid(row=0, column=0, columnspan=2, sticky="ew", padx=px(20), pady=(px(16), px(10)))
+        ui.label(head, th, "Govee Işık", 17, True, role="bg").pack(side="left")
+        ui.Segmented(head, th, self.v_theme, [("system", "Sistem"), ("light", "Açık"), ("dark", "Koyu")],
+                     self._on_theme, role="bg").pack(side="right")
+        ui.label(head, th, "Tema", color="muted", role="bg").pack(side="right", padx=px(10))
 
-        # ---- açma/kapama anahtarı (her iki modda da görünür)
-        pw = ttk.LabelFrame(self, text="Işık")
-        pw.grid(row=1, column=0, sticky="ew", **pad)
-        self.power_btn = tk.Button(pw, width=16, font=("Segoe UI", 12, "bold"), bd=2,
-                                   cursor="hand2", command=self.toggle_power)
-        self.power_btn.grid(row=0, column=0, padx=8, pady=6)
-        self._show_power()
-
-        tabs = ttk.Notebook(self)
-        tabs.grid(row=2, column=0, sticky="ew", **pad)
-
-        # ---- sekme 1: oda ışığı
-        room = ttk.Frame(tabs)
-        tabs.add(room, text="Oda ışığı")
-
-        br = ttk.LabelFrame(room, text="Parlaklık (%)")
-        br.grid(row=0, column=0, sticky="ew", **pad)
-        self.bright = tk.Scale(br, from_=1, to=100, orient="horizontal", length=300,
-                               command=lambda v: self._debounced("bright", self._send_bright))
-        self.bright.set(100)
-        self.bright.grid(row=0, column=0, **pad)
-
-        col = ttk.LabelFrame(room, text="Renk")
-        col.grid(row=1, column=0, sticky="ew", **pad)
-        sw = tk.Frame(col)
-        sw.grid(row=0, column=0, columnspan=2, **pad)
-        for i, c in enumerate(PRESETS):
-            tk.Button(sw, bg=c, activebackground=c, width=2, relief="raised",
-                      command=lambda c=c: self.set_color(c)).grid(row=0, column=i, padx=2)
-        ttk.Button(col, text="Renk seç…", command=self.pick_color).grid(row=1, column=0, sticky="w", **pad)
-        self.room_swatch = tk.Label(col, text="      ", bg="#FFFFFF", relief="sunken")
-        self.room_swatch.grid(row=1, column=1, sticky="w", **pad)
-
-        ct = ttk.LabelFrame(room, text="Beyaz sıcaklığı (K)   sıcak ←  → soğuk")
-        ct.grid(row=2, column=0, sticky="ew", **pad)
-        self.ctemp = tk.Scale(ct, from_=2000, to=9000, resolution=100, orient="horizontal",
-                              length=300, command=lambda v: self._debounced("ct", self._send_ct))
-        self.ctemp.set(4000)
-        self.ctemp.grid(row=0, column=0, **pad)
-
-        # ---- sekme 2: ekran senkronu
-        sync = ttk.Frame(tabs)
-        tabs.add(sync, text="Ekran senkronu")
-
-        src = ttk.LabelFrame(sync, text="Ekran")
-        src.grid(row=0, column=0, sticky="ew", **pad)
-        labels = [f"Ekran {i + 1}  ({m['width']}x{m['height']})" for i, m in enumerate(self.monitors)]
-        self.mon_combo = ttk.Combobox(src, state="readonly", values=labels, width=32)
-        self.mon_combo.current(0)
-        self.mon_combo.grid(row=0, column=0, **pad)
-
-        st = ttk.LabelFrame(sync, text="Ayarlar")
-        st.grid(row=1, column=0, sticky="ew", **pad)
-        self.v_fps = tk.IntVar(value=10)
-        self.v_smooth = tk.IntVar(value=60)
-        self.v_sat = tk.IntVar(value=110)
-        self.v_focus = tk.IntVar(value=30)
-        self.v_bmax = tk.IntVar(value=100)
-        self.v_follow = tk.BooleanVar(value=True)
-        rows = [("Güncelleme (fps)", self.v_fps, 2, 25),
-                ("Yumuşatma (%)", self.v_smooth, 0, 95),
-                ("Doygunluk (%)", self.v_sat, 100, 250),
-                ("Baskın renk vurgusu (%)", self.v_focus, 0, 100),
-                ("Maks. parlaklık (%)", self.v_bmax, 10, 100)]
-        for i, (txt, var, lo, hi) in enumerate(rows):
-            ttk.Label(st, text=txt).grid(row=i, column=0, sticky="w", **pad)
-            tk.Scale(st, from_=lo, to=hi, orient="horizontal", length=200, variable=var,
-                     command=lambda _v: self._sync_cfg()).grid(row=i, column=1, **pad)
-        ttk.Checkbutton(st, text="Parlaklık ekranı takip etsin", variable=self.v_follow,
-                        command=self._sync_cfg).grid(row=len(rows), column=0, columnspan=2,
-                                                     sticky="w", **pad)
-        self.v_blackoff = tk.BooleanVar(value=True)
-        ttk.Checkbutton(st, text="Ekran siyahken lambayı kapat", variable=self.v_blackoff,
-                        command=self._sync_cfg).grid(row=len(rows) + 1, column=0, columnspan=2,
-                                                     sticky="w", **pad)
-
-        zn = ttk.LabelFrame(sync, text="Renk modu")
-        zn.grid(row=0, column=1, rowspan=2, sticky="nsew", **pad)
-        self.v_mode = tk.StringVar(value="ble")     # H80A1 bölgesel komutları LAN'dan almıyor
-        self.v_start = tk.IntVar(value=0)
-        self._testing = False
-        self.v_nzones = tk.IntVar(value=10)
-        self.v_reverse = tk.BooleanVar(value=False)
-        ttk.Radiobutton(zn, text="Bölgesel, Bluetooth — halka ve göbek ayrı renkte (H80A1)",
-                        variable=self.v_mode, value="ble", command=self._sync_cfg).grid(
-            row=0, column=0, columnspan=2, sticky="w", **pad)
-        ttk.Radiobutton(zn, text="Bölgesel, Wi-Fi — DreamView destekleyen lambalar",
-                        variable=self.v_mode, value="razer", command=self._sync_cfg).grid(
-            row=1, column=0, columnspan=2, sticky="w", **pad)
-        ttk.Radiobutton(zn, text="Tek renk — tüm lamba ekranın baskın renginde",
-                        variable=self.v_mode, value="single", command=self._sync_cfg).grid(
-            row=2, column=0, columnspan=2, sticky="w", **pad)
-        ttk.Label(zn, text="Bölge sayısı (Wi-Fi)").grid(row=3, column=0, sticky="w", **pad)
-        tk.Scale(zn, from_=2, to=30, orient="horizontal", length=200, variable=self.v_nzones,
-                 command=lambda _v: self._sync_cfg()).grid(row=3, column=1, **pad)
-        ttk.Label(zn, text="Halkayı döndür (Bluetooth)").grid(row=4, column=0, sticky="w", **pad)
-        tk.Scale(zn, from_=0, to=RING - 1, orient="horizontal", length=200, variable=self.v_start,
-                 command=lambda _v: self._sync_cfg()).grid(row=4, column=1, **pad)
-        ttk.Checkbutton(zn, text="Yönü ters çevir (sol ↔ sağ)", variable=self.v_reverse,
-                        command=self._sync_cfg).grid(row=5, column=0, sticky="w", **pad)
-        ttk.Button(zn, text="Bölge testi", command=self.zone_test).grid(row=5, column=1,
-                                                                         sticky="e", **pad)
-
-        run = tk.Frame(sync)
-        run.grid(row=2, column=0, columnspan=2, sticky="ew", **pad)
-        self.btn = ttk.Button(run, text="▶  Başlat", command=self.toggle, width=14)
-        self.btn.grid(row=0, column=0, padx=8)
-        self.preview = tk.Canvas(run, width=150, height=32, bg="#000000",
-                                 highlightthickness=1, highlightbackground="#888888")
-        self.preview.grid(row=0, column=1, padx=8)
-        self.info = tk.StringVar(value="—")
-        ttk.Label(run, textvariable=self.info, width=12).grid(row=0, column=2, padx=4)
+        self._build_device().grid(row=1, column=0, columnspan=2, sticky="ew", padx=px(20))
+        self._build_lamp().grid(row=2, column=0, sticky="nsew", padx=(px(20), px(6)), pady=px(12))
+        self._build_controls().grid(row=2, column=1, sticky="nsew", padx=(px(6), px(20)), pady=px(12))
 
         self.status = tk.StringVar(value="Hazır")
-        ttk.Label(self, textvariable=self.status, relief="sunken", anchor="w").grid(
-            row=3, column=0, sticky="ew", padx=8, pady=(4, 8))
+        ui.label(self, th, color="muted", role="bg", anchor="w", textvariable=self.status).grid(
+            row=3, column=0, columnspan=2, sticky="ew", padx=px(22), pady=(0, px(12)))
+
+    def _make_vars(self):
+        """Kaydedilen ayarların Tk değişkenleri (adlar settings.SPEC ile aynı)."""
+        kinds = {bool: tk.BooleanVar, int: tk.IntVar, str: tk.StringVar}
+        self.vars = {k: kinds[type(v)](value=v) for k, v in self.saved.items()}
+        self.v_theme, self.v_mode = self.vars["theme"], self.vars["mode"]
+        self.v_angle, self.v_reverse = self.vars["angle"], self.vars["reverse"]
+        self.v_bright, self.v_ctemp = tk.IntVar(value=100), tk.IntVar(value=4000)
+        self.v_tab = tk.StringVar(value="sync")
+
+    def _build_device(self):
+        th, px = self.th, self.th.px
+        card = ui.Card(self, th, 12)
+        row = card.body
+        self.dev_combo = ui.combo(row, th, width=34)
+        self.dev_combo.pack(side="left")
+        self.dev_combo.bind("<<ComboboxSelected>>", self._on_dev_select)
+        ui.label(row, th, "IP", color="muted").pack(side="left", padx=(px(14), px(6)))
+        self.ip_var = tk.StringVar()
+        ttk.Entry(row, textvariable=self.ip_var, width=15, font=(ui.FONT, 10)).pack(side="left")
+        ui.Button(row, th, "Tara", self.do_scan).pack(side="left", padx=(px(10), px(6)))
+        ui.Button(row, th, "Durum", self.do_status).pack(side="left")
+        self.power_btn = ui.Button(row, th, "Aç / Kapat", self.toggle_power, width=130, bold=True)
+        self.power_btn.pack(side="right")
+        return card
+
+    def _build_lamp(self):
+        """Sol panel: bölümlerin görünümü ve lambanın takılış yönü."""
+        th, px = self.th, self.th.px
+        card = ui.Card(self, th)
+        box = card.body
+        ui.label(box, th, "Lamba", 12, True, anchor="w").pack(fill="x")
+        self.info = tk.StringVar()
+        ui.label(box, th, color="muted", anchor="w", textvariable=self.info).pack(fill="x")
+        self.lamp = ui.LampView(box, th, self._set_angle)
+        self.lamp.pack(pady=(px(4), px(6)))
+
+        row = ui.frame(box, th)
+        row.pack(fill="x")
+        ui.label(row, th, "Takılış açısı", bold=True).pack(side="left")
+        self.angle_txt = tk.StringVar()
+        ui.label(row, th, textvariable=self.angle_txt).pack(side="right")
+
+        row = ui.frame(box, th)
+        row.pack(fill="x", pady=px(4))
+        ui.Button(row, th, "−1°", lambda: self._set_angle(self.v_angle.get() - 1), width=42).pack(side="left")
+        ui.Slider(row, th, self.v_angle, -180, 180, self._sync_cfg, width=150).pack(
+            side="left", fill="x", expand=True, padx=px(6))
+        ui.Button(row, th, "+1°", lambda: self._set_angle(self.v_angle.get() + 1), width=42).pack(side="left")
+        ui.Button(row, th, "Sıfırla", lambda: self._set_angle(0)).pack(side="left", padx=(px(6), 0))
+
+        self._switch_row(box, "Bölüm sırası ters (ayna)", self.v_reverse)
+
+        row = ui.frame(box, th)
+        row.pack(fill="x", pady=(px(8), px(6)))
+        self.align_btn = ui.Button(row, th, "Hizala", lambda: self.lamp_test("align"), width=165)
+        self.align_btn.pack(side="left")
+        self.side_btn = ui.Button(row, th, "Sol / sağ testi", lambda: self.lamp_test("side"), width=165)
+        self.side_btn.pack(side="right")
+        ui.label(box, th, "Hizala: lambada 1 kırmızı, 2 yeşil, 3 mavi yanar. Resimdeki halkayı "
+                          "sürükleyip lambada gördüğün yere getir. Renk sırası ters yöne gidiyorsa "
+                          "aynayı aç.", 9, color="muted", justify="left", anchor="w",
+                 wraplength=px(345)).pack(fill="x")
+        return card
+
+    def _switch_row(self, parent, text, var):
+        row = ui.frame(parent, self.th)
+        row.pack(fill="x", pady=self.th.px(4))
+        ui.label(row, self.th, text).pack(side="left")
+        ui.Switch(row, self.th, var, self._sync_cfg).pack(side="right")
+        return row
+
+    def _slider_row(self, parent, text, var, lo, hi, command, unit="", step=1):
+        th = self.th
+        row = ui.frame(parent, th)
+        row.pack(fill="x", pady=th.px(3))
+        ui.label(row, th, text, width=20, anchor="w").pack(side="left")
+        shown = tk.StringVar()
+        ui.label(row, th, color="muted", textvariable=shown, width=7, anchor="e").pack(side="right")
+        ui.Slider(row, th, var, lo, hi, command, step).pack(side="right", fill="x", expand=True)
+
+        def show(*_):
+            shown.set(f"{var.get()}{unit}")
+        var.trace_add("write", show)
+        show()
+        return row
+
+    def _build_controls(self):
+        th, px = self.th, self.th.px
+        card = ui.Card(self, th)
+        ui.Segmented(card.body, th, self.v_tab, [("sync", "Ekran senkronu"), ("room", "Oda ışığı")],
+                     self._show_tab).pack(fill="x", pady=(0, px(12)))
+        self.tabs = {"sync": self._build_sync(card.body), "room": self._build_room(card.body)}
+        self._show_tab()
+        self.update_idletasks()    # sekme değişince pencere boyu oynamasın
+        card.body.configure(width=card.body.winfo_reqwidth(), height=card.body.winfo_reqheight())
+        card.body.pack_propagate(False)
+        return card
+
+    def _show_tab(self):
+        for tab in self.tabs.values():
+            tab.pack_forget()
+        self.tabs[self.v_tab.get()].pack(fill="both", expand=True)
+
+    def _build_sync(self, parent):
+        th, px, v = self.th, self.th.px, self.vars
+        tab = ui.frame(parent, th)
+        ui.label(tab, th, "Ekran", bold=True, anchor="w").pack(fill="x")
+        labels = [f"Ekran {i + 1}  ({m['width']}x{m['height']})" for i, m in enumerate(self.monitors)]
+        self.mon_combo = ui.combo(tab, th, values=labels)
+        if v["monitor"].get() >= len(labels):       # kayıtlı ekran artık takılı değil
+            v["monitor"].set(0)
+        self.mon_combo.current(v["monitor"].get())
+        self.mon_combo.bind("<<ComboboxSelected>>", self._on_monitor)
+        self.mon_combo.pack(fill="x", pady=(px(4), px(10)))
+
+        ui.label(tab, th, "Renk modu", bold=True, anchor="w").pack(fill="x")
+        ui.Segmented(tab, th, self.v_mode, [("ble", "Bluetooth"), ("razer", "Wi-Fi"), ("single", "Tek renk")],
+                     self._sync_cfg).pack(fill="x", pady=(px(4), px(2)))
+        self.mode_txt = tk.StringVar()
+        ui.label(tab, th, size=9, color="muted", anchor="w", textvariable=self.mode_txt).pack(
+            fill="x", pady=(0, px(6)))
+
+        cfg = self._sync_cfg
+        self._slider_row(tab, "Bölge sayısı (Wi-Fi)", v["nzones"], 2, 30, cfg)
+        self._slider_row(tab, "Güncelleme", v["fps"], 2, 25, cfg, " fps")
+        self._slider_row(tab, "Yumuşatma", v["smooth"], 0, 95, cfg, "%")
+        self._slider_row(tab, "Doygunluk", v["sat"], 100, 250, cfg, "%")
+        self._slider_row(tab, "Baskın renk vurgusu", v["focus"], 0, 100, cfg, "%")
+        self._slider_row(tab, "Maks. parlaklık", v["bmax"], 10, 100, cfg, "%")
+        self._switch_row(tab, "Parlaklık ekranı takip etsin", v["follow"])
+        self._switch_row(tab, "Ekran siyahken lambayı kapat", v["blackoff"])
+        self.btn = ui.Button(tab, th, "Senkronu başlat", self.toggle, "primary")
+        self.btn.pack(fill="x", side="bottom", pady=(px(10), 0))
+        return tab
+
+    def _build_room(self, parent):
+        th, px = self.th, self.th.px
+        tab = ui.frame(parent, th)
+        self._slider_row(tab, "Parlaklık", self.v_bright, 1, 100,
+                         lambda: self._debounced("bright", self._send_bright), "%")
+        self._slider_row(tab, "Beyaz sıcaklığı", self.v_ctemp, 2000, 9000,
+                         lambda: self._debounced("ct", self._send_ct), " K", 100)
+        ui.label(tab, th, "Renk", bold=True, anchor="w").pack(fill="x", pady=(px(12), px(6)))
+        row = ui.frame(tab, th)
+        row.pack(fill="x")
+        for c in PRESETS:
+            ui.Swatch(row, th, c, self.set_color).pack(side="left", padx=(0, px(8)))
+        row = ui.frame(tab, th)
+        row.pack(fill="x", pady=px(14))
+        ui.Button(row, th, "Renk seç…", self.pick_color).pack(side="left")
+        ui.label(row, th, "Şu anki renk", color="muted").pack(side="left", padx=(px(16), px(8)))
+        self.room_swatch = ui.Swatch(row, th, "#FFFFFF")
+        self.room_swatch.pack(side="left")
+        return tab
 
     # ---------- config (thread-safe kopya) ----------
     def _sync_cfg(self):
+        """Kullanıcı bir ayarı değiştirdi: uygula ve biraz sonra kaydet."""
+        self._apply_cfg()
+        self._debounced("save", self._save, 400)
+
+    def _apply_cfg(self):
+        v = {k: var.get() for k, var in self.vars.items()}
+        old_layout = self._layout() if self.cfg else None
         self.cfg = {
-            "fps": max(1, self.v_fps.get()),
-            "smooth": self.v_smooth.get() / 100.0,
-            "sat": self.v_sat.get() / 100.0,
-            "focus": self.v_focus.get() / 100.0,
-            "bmax": self.v_bmax.get(),
-            "follow": self.v_follow.get(),
-            "blackoff": self.v_blackoff.get(),
-            "mode": self.v_mode.get(),
-            "start": self.v_start.get(),
-            "n": max(2, self.v_nzones.get()),
-            "reverse": self.v_reverse.get(),
+            "fps": v["fps"], "smooth": v["smooth"] / 100.0, "sat": v["sat"] / 100.0,
+            "focus": v["focus"] / 100.0, "bmax": v["bmax"], "follow": v["follow"],
+            "blackoff": v["blackoff"], "mode": v["mode"], "n": v["nzones"],
+            "angle": v["angle"], "reverse": v["reverse"],
         }
+        self.mode_txt.set({"ble": "H80A1: halka ve göbek ayrı renkte",
+                           "razer": "DreamView destekleyen lambalar için",
+                           "single": "Bütün lamba ekranın baskın renginde"}[v["mode"]])
+        self.angle_txt.set(f"{v['angle']}°")
+        self.lamp.set_orientation(v["angle"], v["reverse"])
+        if self._layout() != old_layout and self._test is None:
+            self._show_idle()
+        elif self._test:
+            self._show_test()
+
+    def _layout(self):
+        """(halkadaki bölüm sayısı, göbek var mı)"""
+        return (self.cfg["n"], False) if self.cfg["mode"] == "razer" else (RING, True)
+
+    def _show_idle(self):
+        n, center = self._layout()
+        self.lamp.set_layout(n, center)
+        self.info.set(f"{n + 1} bölüm: {n} halka + 1 göbek" if center else f"{n} bölge")
+
+    def _save(self):
+        try:
+            settings.save({k: var.get() for k, var in self.vars.items()})
+        except OSError as e:
+            self.status.set(f"Ayarlar kaydedilemedi: {e}")
+
+    def _on_theme(self):
+        self.th.set(self.v_theme.get())
+        self._debounced("save", self._save, 400)
+
+    def _on_monitor(self, _evt):
+        self.vars["monitor"].set(self.mon_combo.current())
+        self._debounced("save", self._save, 400)
+
+    def _set_angle(self, deg):
+        self.v_angle.set((int(deg) + 180) % 360 - 180)     # −180…179
+        self._sync_cfg()
 
     # ---------- actions ----------
     def do_scan(self, quiet=False):
@@ -375,8 +472,6 @@ class App(tk.Tk):
         self.do_status()
 
     def _debounced(self, key, fn, ms=150):
-        if self._updating:
-            return
         if key in self._debounce:
             self.after_cancel(self._debounce[key])
         self._debounce[key] = self.after(ms, fn)
@@ -408,38 +503,34 @@ class App(tk.Tk):
             self._show_power()
 
     def _show_power(self):
-        if self.power:
-            self.power_btn.config(text="●  AÇIK", bg="#2E9E4F", fg="white",
-                                  activebackground="#278843", activeforeground="white")
-        else:
-            text = "○  KAPALI" if self.power is False else "○  Aç / Kapat"
-            self.power_btn.config(text=text, bg="#5A5A5A", fg="white",
-                                  activebackground="#4A4A4A", activeforeground="white")
+        text = {True: "Işık açık", False: "Işık kapalı"}.get(self.power, "Aç / Kapat")
+        self.power_btn.set(text, "ok" if self.power else "plain")
         if hasattr(self, "tray"):
             self.tray.refresh()
 
     def _send_bright(self):
-        self.send("brightness", {"value": int(self.bright.get())})
+        self.send("brightness", {"value": self.v_bright.get()})
 
     def _send_ct(self):
         self.send("colorwc", {"color": {"r": 255, "g": 255, "b": 255},
-                              "colorTemInKelvin": int(self.ctemp.get())})
+                              "colorTemInKelvin": self.v_ctemp.get()})
 
     def set_color(self, hexc):
-        self.room_swatch.config(bg=hexc)
+        self.room_swatch.set(hexc)
         r, g, b = (int(hexc[i:i + 2], 16) for i in (1, 3, 5))
         self.send("colorwc", {"color": {"r": r, "g": g, "b": b}, "colorTemInKelvin": 0})
 
     def pick_color(self):
-        _, hexc = colorchooser.askcolor(color=self.room_swatch.cget("bg"), parent=self)
+        _, hexc = colorchooser.askcolor(color=self.room_swatch.color, parent=self)
         if hexc:
             self.set_color(hexc.upper())
 
     # ---------- ekran senkronu ----------
     def stop_sync(self, msg="Durduruldu"):
         self.running = False
-        self.btn.config(text="▶  Başlat")
+        self.btn.set("Senkronu başlat", "primary")
         self.status.set(msg)
+        self._show_idle()
         self.tray.refresh()
 
     def toggle(self):
@@ -452,11 +543,12 @@ class App(tk.Tk):
             self.status.set("Önce cihaz seç veya IP gir")
             self.tray.show()
             return
-        if self._testing:
-            self.status.set("Bölge testi sürüyor, bitince tekrar dene")
+        if self._test:
+            self._test_stop.set()
+            self.status.set("Test kapatılıyor, birazdan tekrar dene")
             return
         self.running = True
-        self.btn.config(text="■  Durdur")
+        self.btn.set("Senkronu durdur", "plain")
         self.status.set(f"Senkron çalışıyor → {ip}")
         mon = self.monitors[self.mon_combo.current()]
         self.sync_ip = ip
@@ -509,7 +601,7 @@ class App(tk.Tk):
                         black_since = None
                     if not lamp_on:
                         if cfg["blackoff"] and lum < BLACK_ON:
-                            self.q.put(("preview", ["#000000"], 0))
+                            self.q.put(("preview", self._all_black(cfg), 0))
                             self._sleep_rest(t0, cfg)
                             continue
                         self.lan.cmd(ip, "turn", {"value": 1})
@@ -536,8 +628,9 @@ class App(tk.Tk):
                                        for k in (RING, 1)])
                         sm_z = z if sm_z is None or sm_z.shape != z.shape else sm_z + a * (z - sm_z)
                         out = np.rint(sm_z).astype(int).tolist()
-                        ble.segments(ring_order(out[:-1], cfg["reverse"], cfg["start"]), center=out[-1])
-                        self.q.put(("preview", ["#%02X%02X%02X" % tuple(c) for c in out[:-1]], b))
+                        ring = orient(out[:-1], cfg["angle"], cfg["reverse"])
+                        ble.segments(ring, center=out[-1])
+                        self.q.put(("preview", (hexes(ring), hexes(out[-1:])[0]), b))
                     elif cfg["mode"] == "razer":
                         # ---- bölgesel: her şerit kendi renginde, karanlık şerit karanlık
                         b = cfg["bmax"]
@@ -545,15 +638,13 @@ class App(tk.Tk):
                             self.lan.razer_enable(ip)
                             zones_on, sent_z = True, None
                         z = analyze_zones(frame, cfg["n"], cfg["sat"], cfg["follow"], cfg["focus"])
-                        if cfg["reverse"]:
-                            z = z[::-1]
                         sm_z = z if sm_z is None or sm_z.shape != z.shape else sm_z + a * (z - sm_z)
-                        out = np.rint(sm_z).astype(int)
+                        out = np.array(orient(sm_z, cfg["angle"], cfg["reverse"]))
                         if (sent_z is None or sent_z.shape != out.shape
                                 or np.abs(out - sent_z).max() > 4 or t0 - sent_t > KEEPALIVE):
                             self.lan.razer_colors(ip, out.tolist())
                             sent_z, sent_t = out, t0
-                        self.q.put(("preview", ["#%02X%02X%02X" % tuple(c) for c in out], b))
+                        self.q.put(("preview", (hexes(out), None), b))
                     else:
                         # ---- tek renk: tüm lamba baskın renkte, parlaklık ayrı kanaldan
                         if zones_on:
@@ -572,7 +663,7 @@ class App(tk.Tk):
                                 self.lan.cmd(ip, "colorwc", {"color": dict(zip("rgb", out)),
                                                              "colorTemInKelvin": 0})
                                 sent_rgb = out
-                            self.q.put(("preview", ["#%02X%02X%02X" % out], b))
+                            self.q.put(("preview", (hexes([out]) * RING, hexes([out])[0]), b))
 
                     if sent_b is None or abs(b - sent_b) >= 2:
                         self.lan.cmd(ip, "brightness", {"value": b})
@@ -595,21 +686,11 @@ class App(tk.Tk):
         ble.start()
         return ble
 
-    def _ble_test(self, ring):
-        """Arka planda: Bluetooth'a bağlan, renkleri 6 sn göster, bağlantıyı bırak."""
-        ble = None
-        try:
-            ble = self._open_ble()
-            if ble.wait_connected(20):
-                ble.segments(ring, center=(255, 255, 255))
-                self.q.put(("status", "Test: halkanın yarısı kırmızı, yarısı mavi; göbek beyaz (6 sn)", None))
-                time.sleep(6)
-        except Exception as e:
-            self.q.put(("status", f"Bluetooth hatası: {e}", None))
-        finally:
-            if ble is not None:
-                ble.stop()
-            self.q.put(("test_end", None, None))
+    @staticmethod
+    def _all_black(cfg):
+        if cfg["mode"] == "razer":
+            return ["#000000"] * cfg["n"], None
+        return ["#000000"] * RING, "#000000"
 
     @staticmethod
     def _sleep_rest(t0, cfg):
@@ -617,71 +698,122 @@ class App(tk.Tk):
         if dt > 0:
             time.sleep(dt)
 
-    def zone_test(self):
-        """Lambanın bölgesel modu destekleyip desteklemediğini gözle kontrol."""
+    # ---------- lamba testleri ----------
+    def _test_colors(self, kind, cfg):
+        """(bölüm renkleri, göbek rengi). "side" yön ayarına uyar, "align" bölümlerin kendisini gösterir."""
+        n = cfg["n"] if cfg["mode"] != "ble" else RING
+        if kind == "align":
+            return [(255, 0, 0), (0, 255, 0), (0, 0, 255)] + [(0, 0, 0)] * (RING - 3), (0, 0, 0)
+        half = [(255, 0, 0)] * (n // 2) + [(0, 0, 255)] * (n - n // 2)
+        return orient(half, cfg["angle"], cfg["reverse"]), (255, 255, 255)
+
+    def _show_test(self):
+        ring, center = self._test_colors(self._test, self.cfg)
+        self.lamp.set_colors(hexes(ring), hexes([center])[0] if self.cfg["mode"] == "ble" else None)
+
+    def lamp_test(self, kind):
+        """Test ışıklarını açar; aynı düğmeye yeniden basınca kapatır."""
+        if self._test:
+            self._test_stop.set()
+            self.status.set("Test kapatılıyor…")
+            return
         ip = self.ip_var.get().strip()
         if not ip:
             self.status.set("Önce cihaz seç veya IP gir")
             return
+        if kind == "align" and self.cfg["mode"] != "ble":
+            self.status.set("Hizalama yalnızca Bluetooth renk modunda çalışır")
+            return
         if self.running:
-            self.stop_sync("Senkron durduruldu (bölge testi)")
+            self.stop_sync("Senkron durduruldu (test)")
             self.worker.join(timeout=1.0)
-        if self._testing:
-            return
-        if self.cfg["mode"] == "ble":
-            ring = [(255, 0, 0)] * (RING // 2) + [(0, 0, 255)] * (RING - RING // 2)
-            self._draw_preview(["#%02X%02X%02X" % c for c in ring])
+        try:
             self.lan.cmd(ip, "turn", {"value": 1})
-            self.power = True
-            self._show_power()
-            self._testing = True
-            threading.Thread(target=self._ble_test, daemon=True,
-                             args=(ring_order(ring, self.cfg["reverse"], self.cfg["start"]),)).start()
+        except OSError as e:
+            self.status.set(f"Gönderim hatası: {e}")
             return
-        n = self.cfg["n"]
-        cols = [(255, 0, 0)] * (n // 2) + [(255, 255, 255)] * (n - n // 2)
-        if self.cfg["reverse"]:
-            cols.reverse()
-        self.lan.cmd(ip, "turn", {"value": 1})
-        self.lan.razer_enable(ip)
-        for ms in (100, 600):      # ilk paket kaybolursa diye iki kez
-            self.after(ms, lambda: self.lan.razer_colors(ip, cols))
-        self.after(6000, lambda: self.lan.razer_enable(ip, False))
-        self._draw_preview(["#%02X%02X%02X" % c for c in cols])
         self.power = True
         self._show_power()
-        self.status.set("Test: lambanın yarısı kırmızı, yarısı beyaz olmalı (6 sn)")
+        self._test = kind
+        self._test_stop.clear()
+        (self.align_btn if kind == "align" else self.side_btn).set("Testi bitir", "primary")
+        self._show_test()
+        run = self._ble_test if self.cfg["mode"] == "ble" else self._lan_test
+        threading.Thread(target=run, args=(kind, ip), daemon=True).start()
 
-    def _draw_preview(self, colors):
-        self.preview.delete("all")
-        w = 150 / len(colors)
-        for i, c in enumerate(colors):
-            self.preview.create_rectangle(i * w, 0, (i + 1) * w + 1, 34, fill=c, width=0)
+    def _run_test(self, kind, send, resend=None):
+        """Süre dolana ya da durdurulana dek renkleri gönderir; yön ayarı değişirse hemen yansıtır."""
+        end = time.monotonic() + TEST_SECS[kind]
+        sent, sent_t = None, 0.0
+        while time.monotonic() < end and not self._test_stop.is_set():
+            cols = self._test_colors(kind, self.cfg)
+            if cols != sent or (resend and time.monotonic() - sent_t > resend):
+                send(*cols)
+                sent, sent_t = cols, time.monotonic()
+            self._test_stop.wait(0.1)
+
+    def _ble_test(self, kind, ip):
+        ble = None
+        try:
+            ble = self._open_ble()
+            end = time.monotonic() + 20
+            while not ble.connected and time.monotonic() < end and not self._test_stop.is_set():
+                ble.wait_connected(0.5)
+            if ble.connected and not self._test_stop.is_set():
+                self.q.put(("status", "Hizalama: 1 kırmızı, 2 yeşil, 3 mavi" if kind == "align" else
+                            "Test: solda kırmızı, sağda mavi, göbek beyaz olmalı", None))
+                self._run_test(kind, lambda ring, center: ble.segments(ring, center=center))
+        except Exception as e:
+            self.q.put(("status", f"Bluetooth hatası: {e}", None))
+        finally:
+            if ble is not None:
+                ble.stop()
+            self.q.put(("test_end", None, None))
+
+    def _lan_test(self, kind, ip):
+        try:
+            self.lan.razer_enable(ip)
+            self.q.put(("status", "Test: solda kırmızı, sağda mavi olmalı", None))
+            self._run_test(kind, lambda ring, _c: self.lan.razer_colors(ip, ring), KEEPALIVE)
+            self.lan.razer_enable(ip, False)
+        except OSError as e:
+            self.q.put(("status", f"Gönderim hatası: {e}", None))
+        finally:
+            self.q.put(("test_end", None, None))
 
     # ---------- main-thread queue ----------
     def _poll(self):
+        shown = None               # birikmiş önizlemelerden yalnızca sonuncusu çizilir
         try:
             while True:
                 kind, a, b = self.q.get_nowait()
                 if kind == "preview":
-                    self._draw_preview(a)
-                    self.info.set(f"{a[0]}  {b}%" if len(a) == 1 else f"{len(a)} bölge  {b}%")
+                    shown = a, b
                 elif kind == "power":
                     self.power = a
                     self._show_power()
                 elif kind == "status":
                     self.status.set(a)
                 elif kind == "test_end":
-                    self._testing = False
+                    self._test = None
+                    if self._test_stop.is_set():
+                        self.status.set("Test kapatıldı")
+                    self.align_btn.set("Hizala", "plain")
+                    self.side_btn.set("Sol / sağ testi", "plain")
+                    self._show_idle()
                 elif kind == "error":
                     self.running = False
-                    self.btn.config(text="▶  Başlat")
+                    self.btn.set("Senkronu başlat", "primary")
                     self.status.set(f"Hata: {a}")
                     self.tray.refresh()
                 elif kind == "net":
                     self._handle_net(a.get("msg", {}), b)
         except queue.Empty:
             pass
+        if shown and self.running:
+            (ring, center), b = shown
+            self.lamp.set_colors(ring, center)
+            self.info.set(f"{len(ring) + (center is not None)} bölüm, parlaklık {b}%")
         self.after(30, self._poll)
 
     def _handle_net(self, m, addr):
@@ -721,25 +853,20 @@ class App(tk.Tk):
             self._show_power()
         if self.running:
             return  # senkron sırasında slider'ları oynatma
-        self._updating = True
-        try:
-            if "brightness" in d:
-                self.bright.set(d["brightness"])
-            kelvin = d.get("colorTemInKelvin", 0)
-            if kelvin:
-                self.ctemp.set(kelvin)
-            c = d.get("color")
-            if c and not kelvin:
-                self.room_swatch.config(bg="#%02X%02X%02X" % (c["r"], c["g"], c["b"]))
-        finally:
-            self.after(10, self._clear_updating)
+        if "brightness" in d:
+            self.v_bright.set(d["brightness"])
+        kelvin = d.get("colorTemInKelvin", 0)
+        if kelvin:
+            self.v_ctemp.set(kelvin)
+        c = d.get("color")
+        if c and not kelvin:
+            self.room_swatch.set("#%02X%02X%02X" % (c["r"], c["g"], c["b"]))
         self.status.set(f"Durum alındı: {addr[0]}")
-
-    def _clear_updating(self):
-        self._updating = False
 
     def _on_close(self):
         self.running = False
+        self._test_stop.set()
+        self._save()
         self.after(150, self.destroy)
 
 
