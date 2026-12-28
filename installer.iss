@@ -1,6 +1,6 @@
 ﻿; Govee kurulum betiği — build.ps1 tarafından derlenir.
 #define AppName "Govee"
-#define AppVersion "1.5.0"
+#define AppVersion "1.6.0"
 
 [Setup]
 AppId={{6C1E4B7A-3F2D-4C55-9B1E-60E5A1D2C7F4}
