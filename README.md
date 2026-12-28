@@ -1,5 +1,7 @@
 <div align="center">
 
+**🇬🇧 English** &nbsp;|&nbsp; [🇹🇷 Türkçe](README.tr.md)
+
 <img src="docs/hero.svg" alt="A monitor whose colors are mirrored live on a 13-segment ring lamp" width="100%">
 
 # Govee H80A1 Ambilight
